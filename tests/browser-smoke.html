@@ -5,6 +5,13 @@
 (async () => {
   const results = document.querySelector("#results");
   const summary = document.querySelector("#summary");
+  // This suite resets app storage. Never allow it to run on the live Pages origin.
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+      || new URLSearchParams(location.search).get("synthetic") !== "1") {
+    summary.textContent = "Local synthetic testing only.";
+    document.title = "QA BLOCKED";
+    return;
+  }
   let failures = 0;
   const report = (name, passed, detail = "") => { const li = document.createElement("li"); li.className = passed ? "pass" : "fail"; li.textContent = `${passed ? "✓" : "✗"} ${name}${detail ? ` — ${detail}` : ""}`; results.append(li); if (!passed) failures += 1; };
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -23,9 +30,9 @@
     report("既存カートを買い物リストへ安全に移行", doc.querySelector("#shoppingList").textContent.includes("残す商品") && doc.querySelector("#shoppingList").textContent.includes("カゴ商品") && !doc.querySelector("#basketPanel") && runtime.shoppingManager.getCartItems().length === 0 && runtime.shoppingManager.getListItems().find((item) => item.name === "残す商品")?.count === 5);
     report("既存の累計購入商品を保持", doc.querySelector("#purchasedList").textContent.includes("過去商品") && runtime.purchasedManager.getAll().find((item) => item.name === "過去商品")?.purchaseCount === 2);
     report("購入日不明データへ架空の日付を付けない", runtime.purchasedManager.getAll().find((item) => item.name === "日付不明商品")?.lastPurchasedAt === null && doc.querySelector("#purchasedList").textContent.includes("購入日不明"));
-    report("4タブ構成と履歴名称", [...doc.querySelectorAll(".tab-button span")].map((node) => node.textContent).join(",") === "買い物,レシート,履歴,設定");
+    report("4タブ構成と履歴名称", [...doc.querySelectorAll(".tab-button span")].map((node) => node.textContent).join(",") === "買い物,支出,履歴,設定");
     report("保存タブがない初回表示は買い物", runtime.ui.activeTab === "shopping" && doc.querySelector("[data-panel='shopping']").classList.contains("active"));
-    report("履歴画面に3つの切り替えを表示", [...doc.querySelectorAll(".history-view-button")].map((node) => node.textContent.trim()).join(",") === "レシート履歴,日付別,商品別" && doc.querySelector("#receiptList").closest("[data-panel]")?.dataset.panel === "purchased" && !doc.querySelector("[data-panel='receipts'] #receiptList"));
+    report("履歴画面に3つの切り替えを表示", [...doc.querySelectorAll(".history-view-button")].map((node) => node.textContent.trim()).join(",") === "支出履歴,日付別,商品別" && doc.querySelector("#receiptList").closest("[data-panel]")?.dataset.panel === "purchased" && !doc.querySelector("[data-panel='receipts'] #receiptList"));
     report("履歴の初回表示は日付別", !doc.querySelector("#recentHistoryView").hidden && doc.querySelector("#receiptHistoryView").hidden && doc.querySelector("#productHistoryView").hidden);
     runtime.ui.switchHistoryView("products");
     const restoredHistoryPreference = new win.ShoppingApp.UI({ storage:runtime.storage, categoryManager:runtime.categoryManager, shoppingManager:runtime.shoppingManager, purchasedManager:runtime.purchasedManager, version:"test" });
@@ -36,6 +43,7 @@
     report("390px幅でChatGPTコピー・貼り付け・ファイルUIが横にはみ出さない", doc.documentElement.scrollWidth <= doc.documentElement.clientWidth && doc.querySelector("#copyChatGptPromptButton") && doc.querySelector("#chatGptReceiptJson") && doc.querySelector("#pasteClipboardButton") && doc.querySelector("#chatGptJsonFileInput") && doc.querySelector("#importChatGptJsonButton"));
     report("レシート登録を3段階で案内し最初の操作だけを強調", doc.querySelector("#receiptFlowProgress").textContent.includes("解析") && doc.querySelector("#receiptFlowProgress").textContent.includes("貼り付け") && doc.querySelector("#receiptFlowProgress").textContent.includes("保存") && doc.querySelector("#receiptFlowProgress").dataset.currentStep === "1" && doc.querySelector("#copyChatGptPromptButton").textContent.trim() === "① ChatGPTで解析する" && visibleNextReceiptButtons().length === 1 && visibleNextReceiptButtons()[0] === doc.querySelector("#copyChatGptPromptButton") && doc.querySelector("#chatGptJsonFileInput").closest("details").classList.contains("receipt-other-methods") && doc.querySelector("#manualReceiptButton").closest("details").classList.contains("receipt-other-methods"));
     runtime.ui.switchTab("receipts");
+    doc.querySelector("#advancedReceiptTools").open = true;
     const receiptFlowWidthResults = [];
     for (const width of [320, 375, 390]) {
       frame.style.width = `${width}px`;
@@ -139,9 +147,12 @@
     originalNameInput.focus();
     runtime.ui.viewportMaxHeight = win.visualViewport.height + 300;
     runtime.ui.updateKeyboardState();
+    const beforeBlurWasOpen = runtime.ui.keyboardOpen;
     originalNameInput.blur();
-    await new Promise((resolve) => setTimeout(resolve, 750));
-    report("resizeイベントがなくても入力終了後に下部タブを必ず戻す", !runtime.ui.keyboardOpen && !doc.body.classList.contains("keyboard-open") && win.getComputedStyle(doc.querySelector(".tab-nav")).opacity !== "0");
+    const navRestored = await waitFor(() => !runtime.ui.keyboardOpen &&
+      !doc.body.classList.contains("keyboard-open") &&
+      Number(win.getComputedStyle(doc.querySelector(".tab-nav")).opacity) > 0, 1200).catch(() => false);
+    report("resizeイベントがなくても入力終了後に下部タブを必ず戻す", beforeBlurWasOpen && navRestored);
 
     const cartItemRow = [...doc.querySelectorAll("#shoppingList [data-id]")].find((row) => row.textContent.includes("カゴ商品"));
     cartItemRow.querySelector("[data-action='purchase']").click();
@@ -509,14 +520,108 @@
     runtime.ui.switchTab("shopping");
     const registrations = await win.navigator.serviceWorker.getRegistrations();
     report("Service Worker登録", registrations.length > 0);
-    const cache = await win.caches.open("shopping-app-v4.9.0");
-    const [managerScript, oldTesseract] = await Promise.all([cache.match("/js/receipt-manager.js?v=4.9.0"), cache.match("/vendor/tesseract/tesseract.min.js?v=7.0.0")]);
+    const cache = await win.caches.open("shopping-app-v4.10.1");
+    const [managerScript, oldTesseract] = await Promise.all([cache.match("/js/receipt-manager.js?v=4.10.1"), cache.match("/vendor/tesseract/tesseract.min.js?v=7.0.0")]);
     report("新しい取り込み機能をオフラインキャッシュしOCR資産を除外", Boolean(managerScript) && !oldTesseract);
     const foreign = win.performance.getEntriesByType("resource").map((entry) => new URL(entry.name).origin).filter((origin) => origin !== location.origin);
     report("不要な外部通信なし", foreign.length === 0, foreign.join(", "));
     report("Tesseract.jsと画像選択UIを削除", !win.Tesseract && !doc.querySelector("script[src*='tesseract']") && !doc.querySelector("#receiptImageInput") && !doc.querySelector("#ocrProgress"));
     const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
     report("CSPからWASM・Blob Worker権限を削除", !csp.includes("wasm-unsafe-eval") && !csp.includes("worker-src") && csp.includes("connect-src 'self'"));
+    runtime.ui.switchTab("receipts");
+    frame.style.width = "375px";
+    doc.querySelector("#advancedReceiptTools").open = false;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const quickForm = doc.querySelector("#quickSpendForm");
+    const quickStore = doc.querySelector("#quickSpendStore");
+    const quickAmount = doc.querySelector("#quickSpendAmount");
+    const quickDate = doc.querySelector("#quickSpendDate");
+    const now = new Date();
+    const today = runtime.receiptUI.localDateKey(now);
+    const oldPromptButton = doc.querySelector("#copyChatGptPromptButton");
+    oldPromptButton.focus();
+    report("375px画面は店と金額だけで支出を記録でき、解析は初期表示しない",
+      frame.clientWidth === 375 && quickForm.getBoundingClientRect().width <= 375
+      && doc.documentElement.scrollWidth <= doc.documentElement.clientWidth
+      && doc.querySelector("#quickSpendSave").getBoundingClientRect().height >= 44
+      && !doc.querySelector("#advancedReceiptTools").open && doc.activeElement !== oldPromptButton
+      && oldPromptButton.getBoundingClientRect().width === 0 && quickDate.value === today, JSON.stringify({
+        frame: frame.clientWidth, width: quickForm.getBoundingClientRect().width,
+        scroll: doc.documentElement.scrollWidth, viewport: doc.documentElement.clientWidth,
+        button: doc.querySelector("#quickSpendSave").getBoundingClientRect().height,
+        closed: !doc.querySelector("#advancedReceiptTools").open, oldFocus: doc.activeElement === oldPromptButton, advancedWidth: oldPromptButton.getBoundingClientRect().width,
+      }));
+    const oldReceipts = await runtime.receiptManager.getAll();
+    quickStore.value = "ベルク";
+    quickAmount.value = "1,2";
+    quickForm.requestSubmit();
+    report("不正な桁区切りを保存しない", !doc.querySelector("#quickSpendError").hidden && (await runtime.receiptManager.getAll()).length === oldReceipts.length);
+    quickAmount.value = "１０,０００";
+    quickForm.requestSubmit();
+    await waitFor(() => doc.querySelector("#quickSpendStatus").textContent.includes("10,000"));
+    const newSpend = (await runtime.receiptManager.getAll()).find((receipt) => receipt.storeName === "ベルク" && receipt.source === "quick-spend");
+    report("ベルク10,000円を写真・明細なしでIndexedDBに保存", newSpend?.total === 10000 && newSpend.items.length === 0
+      && runtime.receiptUI.localDateKey(newSpend.purchasedAt) === today && quickStore.value === "ベルク");
+    doc.querySelector("#quickSpendHistory").click();
+    await waitFor(() => doc.querySelector("#receiptList").textContent.includes("10,000"));
+    const spendRow = doc.querySelector(`[data-receipt-id="${newSpend.id}"]`);
+    report("支出履歴の当日グループを開いて店名と合計を確認できる", !doc.querySelector("#receiptHistoryView").hidden
+      && spendRow?.closest(".receipt-day")?.open && spendRow.textContent.includes("ベルク") && spendRow.textContent.includes("合計のみ"));
+    spendRow.open = true;
+    spendRow.querySelector('[data-action="edit-receipt"]').click();
+    await waitFor(() => doc.querySelector("#quickSpendTitle").textContent === "支出を編集");
+    quickAmount.value = "9800";
+    quickForm.requestSubmit();
+    await waitFor(() => doc.querySelector("#quickSpendStatus").textContent.includes("9,800"));
+    const updatedReceipts = await runtime.receiptManager.getAll();
+    report("金額を訂正しても元のID・日付を保持し二重計上しない",
+      updatedReceipts.find((receipt) => receipt.id === newSpend.id)?.total === 9800 && updatedReceipts.length === oldReceipts.length + 1
+      && updatedReceipts.find((receipt) => receipt.id === newSpend.id)?.purchasedAt === newSpend.purchasedAt);
+    quickStore.value = "__quick-spend-new-store__";
+    quickStore.dispatchEvent(new win.Event("change", { bubbles: true }));
+    doc.querySelector("#quickSpendNewStore").value = "合成テスト店";
+    quickAmount.value = "300";
+    quickForm.requestSubmit();
+    await waitFor(() => doc.querySelector("#quickSpendStatus").textContent.includes("合成テスト店"));
+    report("新しい店を追加すると次回も選べる", [...quickStore.options].some((option) => option.value === "合成テスト店") && quickStore.value === "合成テスト店");
+    const serialized = JSON.parse(JSON.stringify(await runtime.receiptUI.exportData()));
+    report("通常のJSONバックアップに新旧の履歴をまとめて含める", serialized.receipts.some((receipt) => receipt.id === newSpend.id && receipt.total === 9800)
+      && oldReceipts.every((receipt) => serialized.receipts.some((candidate) => candidate.id === receipt.id)));
+    await runtime.receiptUI.importData(serialized);
+    const quickRestart = document.createElement("iframe");
+    quickRestart.style.width = "375px";
+    const quickRestartLoad = new Promise((resolve) => quickRestart.addEventListener("load", resolve, { once: true }));
+    quickRestart.src = "/?qa=quick-restart";
+    document.body.append(quickRestart);
+    await quickRestartLoad;
+    const quickRestartRuntime = await waitForFrameApp(quickRestart);
+    report("再読込と既存バックアップ復元でも支出・以前の明細を維持",
+      quickRestartRuntime.receiptUI.receipts.some((receipt) => receipt.id === newSpend.id && receipt.total === 9800)
+      && oldReceipts.every((receipt) => quickRestartRuntime.receiptUI.receipts.some((candidate) => candidate.id === receipt.id))
+      && [...quickRestart.contentDocument.querySelector("#quickSpendStore").options].some((option) => option.value === "合成テスト店"));
+    quickRestart.remove();
+    const previousList = runtime.storage.get("shoppingItems", []);
+    const previousReceipts = await runtime.receiptManager.getAll();
+    const malformedBackup = JSON.parse(JSON.stringify(backup));
+    malformedBackup.localStorage["shoppingApp:shoppingItems"] = [];
+    malformedBackup.receiptData.mappings = [{}];
+    runtime.ui.pendingBackup = malformedBackup;
+    const nativeAlert = win.alert;
+    const restoreWarnings = [];
+    win.alert = (message) => restoreWarnings.push(message);
+    try { await runtime.ui.confirmJsonImport(); } catch {}
+    const realReplace = runtime.receiptDB.replaceAll;
+    runtime.receiptDB.replaceAll = () => Promise.reject(new Error("synthetic storage failure"));
+    runtime.ui.pendingBackup = { ...backup, localStorage: { ...backup.localStorage, "shoppingApp:shoppingItems": [] } };
+    await runtime.ui.confirmJsonImport();
+    runtime.receiptDB.replaceAll = realReplace;
+    win.alert = nativeAlert;
+    report("Storage failure rolls back the list and warns instead of showing success", restoreWarnings.length === 2
+      && JSON.stringify(runtime.storage.get("shoppingItems", [])) === JSON.stringify(previousList));
+    try { await realReplace.call(runtime.receiptDB, { receipts: [], mappings: [{}] }); } catch {}
+    report("A failed IndexedDB replacement rolls back both stores", JSON.stringify(await runtime.receiptManager.getAll()) === JSON.stringify(previousReceipts));
+    report("Invalid backup leaves current shopping and spend data intact", JSON.stringify(runtime.storage.get("shoppingItems", [])) === JSON.stringify(previousList)
+      && JSON.stringify(await runtime.receiptManager.getAll()) === JSON.stringify(previousReceipts));
   } catch (error) { report("テスト実行", false, error.stack || error.message); }
   summary.textContent = failures ? `${failures}件失敗` : "すべて成功"; summary.className = failures ? "fail" : "pass"; document.title = failures ? "QA FAIL" : "QA PASS";
 })();

@@ -1,4 +1,4 @@
-const APP_VERSION = "4.9.0";
+const APP_VERSION = "4.10.1";
 
 document.addEventListener("DOMContentLoaded", async () => {
   const { Storage, CategoryManager, ShoppingManager, PurchasedManager, ReceiptDB, ReceiptManager, ReceiptUI, UI } = window.ShoppingApp;
@@ -24,6 +24,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     categoryManager,
     showToast: (message) => ui.showToast(message),
     showReceiptEditor: () => ui.switchTab("receipts"),
+    showSpendHistory: () => {
+      ui.switchHistoryView("receipts");
+      ui.switchTab("purchased");
+    },
   });
   ui.receiptUI = receiptUI;
   window.ShoppingApp.runtime = { storage, categoryManager, shoppingManager, purchasedManager, receiptDB, receiptManager, receiptUI, ui };

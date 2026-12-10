@@ -1,11 +1,16 @@
 window.ShoppingApp = window.ShoppingApp || {};
 
 window.ShoppingApp.ReceiptUI = class ReceiptUI {
-  constructor({ receiptManager, categoryManager, showToast, showReceiptEditor }) {
+  constructor({ receiptManager, categoryManager, showToast, showReceiptEditor, showSpendHistory }) {
     this.manager = receiptManager;
     this.categoryManager = categoryManager;
     this.showToast = showToast;
     this.showReceiptEditor = showReceiptEditor;
+    this.showSpendHistory = showSpendHistory;
+    this.quickSpendEditing = null;
+    this.quickSpendSaving = false;
+    this.quickSpendStoresReady = false;
+    this.quickSpendOpenDate = "";
     this.currentItems = [];
     this.currentReceiptMeta = {};
     this.currentImportIndex = null;
@@ -31,11 +36,22 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
   }
 
   cacheElements() {
-    const ids = ["monthlySpend", "monthlySpendLabel", "analysisPeriodLabel", "receiptFlowProgress", "receiptPasteNextLabel", "copyChatGptPromptButton", "chatGptReceiptJson", "pasteClipboardButton", "chatGptJsonFileInput", "jsonFileName", "importChatGptJsonButton", "chatGptImportError", "chatGptImportPreview", "chatGptImportPreviewSummary", "chatGptImportPreviewHelp", "chatGptImportCandidates", "saveAllImportedReceiptsButton", "confirmChatGptImportButton", "cancelChatGptPreviewButton", "manualReceiptButton", "receiptEditor", "receiptEditorTitle", "receiptReviewBadge", "receiptForm", "receiptId", "receiptStore", "receiptDate", "receiptSubtotal", "receiptDiscount", "receiptIncludedTax", "receiptTax", "receiptTotal", "addReceiptItemButton", "receiptItemsEditor", "receiptDifferenceWarning", "receiptNotes", "receiptRawText", "cancelReceiptButton", "saveReceiptButton", "receiptRecordCount", "dailySpend", "storeSpend", "categorySpend", "priceHistorySearch", "priceHistorySuggestions", "priceHistorySort", "priceHistory", "receiptSearch", "receiptMonthFilter", "receiptList"];
+    const ids = ["quickSpendTitle", "quickSpendForm", "quickSpendStore", "quickSpendNewStoreLabel", "quickSpendNewStore", "quickSpendAmount", "quickSpendDate", "quickSpendSave", "quickSpendCancel", "quickSpendHistory", "quickSpendError", "quickSpendStatus", "monthlySpend", "monthlySpendLabel", "analysisPeriodLabel", "receiptFlowProgress", "receiptPasteNextLabel", "copyChatGptPromptButton", "chatGptReceiptJson", "pasteClipboardButton", "chatGptJsonFileInput", "jsonFileName", "importChatGptJsonButton", "chatGptImportError", "chatGptImportPreview", "chatGptImportPreviewSummary", "chatGptImportPreviewHelp", "chatGptImportCandidates", "saveAllImportedReceiptsButton", "confirmChatGptImportButton", "cancelChatGptPreviewButton", "manualReceiptButton", "receiptEditor", "receiptEditorTitle", "receiptReviewBadge", "receiptForm", "receiptId", "receiptStore", "receiptDate", "receiptSubtotal", "receiptDiscount", "receiptIncludedTax", "receiptTax", "receiptTotal", "addReceiptItemButton", "receiptItemsEditor", "receiptDifferenceWarning", "receiptNotes", "receiptRawText", "cancelReceiptButton", "saveReceiptButton", "receiptRecordCount", "dailySpend", "storeSpend", "categorySpend", "priceHistorySearch", "priceHistorySuggestions", "priceHistorySort", "priceHistory", "receiptSearch", "receiptMonthFilter", "receiptList"];
     ids.forEach((id) => { this.elements[id] = document.querySelector(`#${id}`); });
   }
 
   bindEvents() {
+    this.elements.quickSpendDate.value = this.localDateKey(new Date());
+    this.elements.quickSpendStore.addEventListener("change", () => {
+      this.updateQuickSpendStoreInput();
+      if (!this.elements.quickSpendNewStoreLabel.hidden) this.elements.quickSpendNewStore.focus();
+    });
+    this.elements.quickSpendForm.addEventListener("submit", (event) => this.saveQuickSpend(event));
+    this.elements.quickSpendCancel.addEventListener("click", () => {
+      this.resetQuickSpendEditor();
+      this.elements.quickSpendStatus.textContent = "";
+    });
+    this.elements.quickSpendHistory.addEventListener("click", () => this.showSpendHistory?.());
     this.elements.copyChatGptPromptButton.addEventListener("click", () => this.copyChatGptPrompt());
     this.elements.chatGptReceiptJson.addEventListener("input", () => this.updateReceiptFlowFromInput());
     this.elements.pasteClipboardButton.addEventListener("click", () => this.pasteFromClipboard());
@@ -516,13 +532,116 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
     if (!existingId) this.finishImportFlow();
   }
 
+  renderQuickSpendStores(preferred = this.elements.quickSpendStore.value) {
+    const other = "__quick-spend-new-store__";
+    const shops = new Map();
+    const recent = this.receipts.slice().sort((a, b) => this.receiptSavedAt(b) - this.receiptSavedAt(a));
+    for (const name of [...recent.map((entry) => entry.storeName), "ベルク", preferred]) {
+      if (typeof name !== "string" || !name.trim() || name === other || name === "店舗不明") continue;
+      const label = name.trim();
+      const key = label.normalize("NFKC").toLocaleLowerCase("ja-JP");
+      if (!shops.has(key)) shops.set(key, label);
+    }
+    const options = [...shops.values()];
+    const select = this.elements.quickSpendStore;
+    select.replaceChildren(new Option("お店を選ぶ", ""));
+    for (const name of options) select.add(new Option(name, name));
+    select.add(new Option("＋ 新しいお店", other));
+    const match = preferred && shops.get(preferred.normalize("NFKC").toLocaleLowerCase("ja-JP"));
+    const latest = recent.find((entry) => entry.source === "quick-spend");
+    select.value = preferred === other ? other : (match || (!this.quickSpendStoresReady && latest ? latest.storeName : ""));
+    this.quickSpendStoresReady = true;
+    this.updateQuickSpendStoreInput();
+  }
+
+  updateQuickSpendStoreInput() {
+    const isNew = this.elements.quickSpendStore.value === "__quick-spend-new-store__";
+    this.elements.quickSpendNewStoreLabel.hidden = !isNew;
+    this.elements.quickSpendNewStore.required = isNew;
+  }
+
+  openQuickSpendEditor(receipt) {
+    this.showReceiptEditor?.();
+    this.quickSpendEditing = receipt;
+    this.renderQuickSpendStores(receipt.storeName);
+    this.elements.quickSpendDate.value = this.localDateKey(receipt.purchasedAt);
+    this.elements.quickSpendAmount.value = String(receipt.total);
+    this.elements.quickSpendTitle.textContent = "支出を編集";
+    this.elements.quickSpendSave.textContent = "変更を保存";
+    this.elements.quickSpendCancel.hidden = false;
+    this.elements.quickSpendError.hidden = true;
+    this.elements.quickSpendStatus.textContent = "";
+    this.elements.quickSpendAmount.focus();
+  }
+
+  resetQuickSpendEditor(preferred = this.elements.quickSpendStore.value) {
+    this.quickSpendEditing = null;
+    this.renderQuickSpendStores(preferred);
+    this.elements.quickSpendNewStore.value = "";
+    this.elements.quickSpendAmount.value = "";
+    this.elements.quickSpendDate.value = this.localDateKey(new Date());
+    this.elements.quickSpendTitle.textContent = "支出を記録";
+    this.elements.quickSpendSave.textContent = "支出を保存";
+    this.elements.quickSpendCancel.hidden = true;
+    this.elements.quickSpendError.hidden = true;
+  }
+
+  async saveQuickSpend(event) {
+    event.preventDefault();
+    if (this.quickSpendSaving) return;
+    const e = this.elements;
+    e.quickSpendStatus.textContent = "";
+    e.quickSpendError.hidden = true;
+    const selection = e.quickSpendStore.value;
+    const name = (selection === "__quick-spend-new-store__" ? e.quickSpendNewStore.value : selection).trim();
+    const rawAmount = e.quickSpendAmount.value.normalize("NFKC").trim();
+    const total = Number(rawAmount.replaceAll(",", ""));
+    const date = e.quickSpendDate.value;
+    const error = (message) => { e.quickSpendError.textContent = message; e.quickSpendError.hidden = false; };
+    if (!name || name.length > 80 || name === "__quick-spend-new-store__") { error("お店を選ぶか、店名を80文字以内で入力してください。"); return; }
+    if (!/^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)$/.test(rawAmount) || !Number.isSafeInteger(total) || total < 1 || total > 999999999) {
+      error("支払った合計を1〜999,999,999円の整数で入力してください。");
+      e.quickSpendAmount.focus();
+      return;
+    }
+    const now = new Date();
+    const dated = new Date(date + "T12:00:00");
+    if (!date || Number.isNaN(dated.getTime()) || this.localDateKey(dated) !== date) { error("日付を確認してください。"); return; }
+    const editing = this.quickSpendEditing;
+    const purchasedAt = editing && this.localDateKey(editing.purchasedAt) === date
+      ? editing.purchasedAt : (date === this.localDateKey(now) ? now : dated).toISOString();
+    this.quickSpendSaving = true;
+    for (const control of e.quickSpendForm.elements) control.disabled = true;
+    try {
+      await this.manager.save({ ...editing, storeName: name, total, purchasedAt, source: "quick-spend", items: [] });
+    } catch (exception) {
+      console.error("Quick spending save failed", exception);
+      error("保存できませんでした。入力は残っています。もう一度お試しください。");
+      return;
+    } finally {
+      this.quickSpendSaving = false;
+      for (const control of e.quickSpendForm.elements) control.disabled = false;
+    }
+    this.monthFilter = this.localMonthKey(purchasedAt);
+    this.monthFilterInitialized = true;
+    this.monthFilterUserSelected = true;
+    this.search = "";
+    e.receiptSearch.value = "";
+    this.quickSpendOpenDate = date;
+    this.resetQuickSpendEditor(name);
+    e.quickSpendStatus.textContent = name + " · ¥" + this.formatMoney(total) + (editing ? " に変更しました" : " を記録しました");
+    this.showToast(editing ? "支出を変更しました" : "支出を保存しました");
+    await this.renderAll().catch((exception) => console.error("Saved spending display refresh failed", exception));
+  }
+
   async handleReceiptAction(event) {
     const row = event.target.closest("[data-receipt-id]");
     if (!row) return;
     const id = row.dataset.receiptId;
     if (event.target.closest("[data-action='edit-receipt']")) {
       const receipt = await this.manager.db.getReceipt(id);
-      if (receipt) {
+      if (receipt?.source === "quick-spend") this.openQuickSpendEditor(receipt);
+      else if (receipt) {
         this.showReceiptEditor?.();
         this.openEditor(receipt);
       }
@@ -537,6 +656,7 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
 
   async renderAll() {
     this.receipts = await this.manager.getAll();
+    this.renderQuickSpendStores();
     this.renderMonthOptions();
     this.renderSummary();
     this.renderReceiptList();
@@ -566,7 +686,7 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
     this.elements.monthlySpendLabel.textContent = allMonths ? "すべての支出" : "選択月の支出";
     this.elements.monthlySpend.textContent = `¥${this.formatMoney(receipts.reduce((sum, receipt) => sum + receipt.total, 0))}`;
     this.elements.monthlySpend.closest(".monthly-spend-card")?.setAttribute("aria-label", `${periodLabel}の支出`);
-    this.elements.analysisPeriodLabel.textContent = `${periodLabel}・直近のレシート1件`;
+    this.elements.analysisPeriodLabel.textContent = `${periodLabel}・直近の支出1件`;
     this.elements.receiptRecordCount.textContent = `${breakdownReceipts.length}件`;
     this.renderGroupedSummary(this.elements.dailySpend, breakdownReceipts, (receipt) => this.localDateKey(receipt.purchasedAt).slice(5).replace("-", "/"));
     this.renderGroupedSummary(this.elements.storeSpend, breakdownReceipts, (receipt) => receipt.storeName || "店舗不明");
@@ -609,7 +729,7 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
       const searchable = `${receipt.storeName} ${receipt.items.map((item) => item.name).join(" ")}`.toLocaleLowerCase("ja-JP");
       return searchable.includes(this.search) && (this.monthFilter === "all" || this.localMonthKey(receipt.purchasedAt) === this.monthFilter);
     });
-    if (!filtered.length) { this.elements.receiptList.innerHTML = `<p class="empty-message">レシート記録はありません。</p>`; return; }
+    if (!filtered.length) { this.elements.receiptList.innerHTML = `<p class="empty-message">支出記録はありません。</p>`; return; }
     const groups = new Map();
     filtered.forEach((receipt) => {
       const dateKey = this.localDateKey(receipt.purchasedAt);
@@ -621,7 +741,7 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
       .map(([dateKey, receipts]) => {
         const dailyTotal = receipts.reduce((sum, receipt) => sum + receipt.total, 0);
         return `
-          <details class="history-day receipt-day">
+          <details class="history-day receipt-day"${dateKey === this.quickSpendOpenDate ? " open" : ""}>
             <summary>
               <span><strong>${this.formatDateHeader(dateKey)}</strong><small>${receipts.length}件・合計 ¥${this.formatMoney(dailyTotal)}</small></span>
               <span class="chevron" aria-hidden="true">⌄</span>
@@ -636,9 +756,9 @@ window.ShoppingApp.ReceiptUI = class ReceiptUI {
 
   createReceiptHistoryHtml(receipt) {
     return `
-      <details class="receipt-history-entry" data-receipt-id="${receipt.id}">
+      <details class="receipt-history-entry" data-receipt-id="${this.escapeHtml(receipt.id)}">
         <summary>
-          <span><strong>${this.escapeHtml(receipt.storeName)}</strong><small>${this.formatTime(receipt.purchasedAt)}・${receipt.items.length}商品${receipt.needsReview ? "・要確認" : ""}</small></span>
+          <span><strong>${this.escapeHtml(receipt.storeName)}</strong><small>${receipt.source === "quick-spend" ? "合計のみ" : `${this.formatTime(receipt.purchasedAt)}・${receipt.items.length}商品${receipt.needsReview ? "・要確認" : ""}`}</small></span>
           <strong>¥${this.formatMoney(receipt.total)}</strong>
         </summary>
         <div class="receipt-history-body">

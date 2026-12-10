@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>買い物リスト</title>
-  <link rel="manifest" href="manifest.webmanifest?v=4.9.0">
+  <link rel="manifest" href="manifest.webmanifest?v=4.10.1">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=4.9.0">
+  <link rel="stylesheet" href="css/style.css?v=4.10.1">
 </head>
 <body>
   <div class="app-shell">
@@ -32,7 +32,25 @@
       </section>
 
       <section class="tab-panel" data-panel="receipts" aria-labelledby="receiptsTabButton">
-        <section class="card receipt-capture-card">
+        <section class="card quick-spend" aria-labelledby="quickSpendTitle">
+          <div class="section-title"><h2 id="quickSpendTitle">支出を記録</h2><span class="privacy-badge">端末に保存</span></div>
+          <p class="quick-spend-lead">店と支払った合計だけ。レシートや写真は不要です。</p>
+          <form id="quickSpendForm" class="quick-spend-form">
+            <label>お店<select id="quickSpendStore" required><option value="">お店を選ぶ</option></select></label>
+            <label id="quickSpendNewStoreLabel" hidden>新しいお店<input id="quickSpendNewStore" type="text" maxlength="80" placeholder="例：近所のスーパー" autocomplete="off"></label>
+            <label>支払った合計（円）<input id="quickSpendAmount" type="text" inputmode="numeric" enterkeyhint="done" maxlength="15" autocomplete="off" placeholder="例：10000" required></label>
+            <label>日付<input id="quickSpendDate" type="date" required></label>
+            <p id="quickSpendError" class="error-message" role="alert" hidden></p>
+            <div class="quick-spend-actions">
+              <button id="quickSpendSave" class="primary-button" type="submit">支出を保存</button>
+              <button id="quickSpendCancel" class="secondary-button" type="button" hidden>キャンセル</button>
+              <button id="quickSpendHistory" class="secondary-button" type="button">支出履歴を見る</button>
+            </div>
+            <p id="quickSpendStatus" class="quick-spend-status" role="status"></p>
+          </form>
+        </section>
+        <details class="card receipt-capture-card" id="advancedReceiptTools">
+          <summary>レシートの明細入力・取り込み（任意）</summary>
           <div class="section-title"><h2>レシートを登録</h2><span class="privacy-badge">アプリから外部送信なし</span></div>
           <div id="receiptFlowProgress" class="receipt-flow-progress" data-current-step="1" aria-label="レシート登録の進み具合"><span data-flow-indicator="1"><b>①</b> 解析</span><i>→</i><span data-flow-indicator="2"><b>②</b> 貼り付け</span><i>→</i><span data-flow-indicator="3"><b>③</b> 保存</span></div>
           <section class="receipt-flow-step" data-flow-step="1"><p class="flow-next-label">次はこれ</p><button id="copyChatGptPromptButton" class="primary-button flow-main-button is-next" type="button">① ChatGPTで解析する</button><p class="flow-action-help">レシート写真をChatGPTに送ります</p></section>
@@ -42,7 +60,7 @@
           <details class="receipt-other-methods"><summary>その他の方法</summary><div class="json-input-actions"><label class="file-button json-file-button">📄 解析結果ファイルを選択<input id="chatGptJsonFileInput" type="file" accept=".json,application/json,text/json"></label><button id="manualReceiptButton" class="secondary-button" type="button">✍ 手入力で登録</button></div></details>
           <section id="chatGptImportPreview" class="json-import-preview" data-flow-step="3" aria-labelledby="chatGptImportPreviewTitle" hidden><div class="section-title"><h3 id="chatGptImportPreviewTitle">内容を確認</h3><span id="chatGptImportPreviewSummary" class="badge"></span></div><p id="chatGptImportPreviewHelp" class="input-help"></p><div id="chatGptImportCandidates" class="json-candidate-list"></div><p class="flow-next-label">確認できたら次はこれ</p><div class="receipt-import-actions batch-import-actions"><button id="saveAllImportedReceiptsButton" class="primary-button flow-main-button is-next" type="button" disabled>③ すべて保存</button><button id="confirmChatGptImportButton" class="secondary-button" type="button" disabled>選択した内容を編集</button><button id="cancelChatGptPreviewButton" class="secondary-button" type="button">表示を閉じる</button></div></section>
           <p class="note">このアプリからChatGPTや外部APIへデータを送信することはありません。ChatGPTへの写真送信は、ご自身で内容を確認して行ってください。</p>
-        </section>
+        </details>
         <section id="receiptEditor" class="card receipt-editor" hidden>
           <div class="section-title"><h2 id="receiptEditorTitle">レシート内容の確認</h2><span id="receiptReviewBadge" class="review-badge" hidden>要確認</span></div>
           <form id="receiptForm" class="form-stack"><input id="receiptId" type="hidden"><div class="receipt-fields"><label>店舗名<input id="receiptStore" type="text" required></label><label>購入日時<input id="receiptDate" type="datetime-local" required></label><label>レシート記載の小計・商品合計<input id="receiptSubtotal" type="number" inputmode="numeric" min="0" step="1"></label><label>割引額<input id="receiptDiscount" type="number" inputmode="numeric" min="0" step="1"></label><label>内税額（合計へ加算しない）<input id="receiptIncludedTax" type="number" inputmode="numeric" min="0" step="1"></label><label>外税額<input id="receiptTax" type="number" inputmode="numeric" min="0" step="1"></label><label>確認した支払合計<input id="receiptTotal" type="number" inputmode="numeric" min="0" step="1" required></label></div><div class="section-title"><h3>商品明細</h3><button id="addReceiptItemButton" class="secondary-button compact-button" type="button">＋ 明細</button></div><div id="receiptItemsEditor" class="receipt-items-editor"></div><div id="receiptDifferenceWarning" class="warning-message" hidden></div><label>メモ<textarea id="receiptNotes" rows="2"></textarea></label><details><summary>解析元データを確認</summary><pre id="receiptRawText" class="analysis-raw-text"></pre></details><div class="dialog-actions"><button id="cancelReceiptButton" class="secondary-button" type="button">キャンセル</button><button id="saveReceiptButton" class="primary-button" type="submit">保存</button></div></form>
@@ -53,14 +71,14 @@
 
       <section class="tab-panel" data-panel="purchased" aria-labelledby="purchasedTabButton">
         <div class="history-view-switcher" role="tablist" aria-label="履歴の種類">
-          <button id="receiptHistoryViewButton" class="history-view-button" type="button" role="tab" data-history-view="receipts" aria-controls="receiptHistoryView" aria-selected="false">レシート履歴</button>
+          <button id="receiptHistoryViewButton" class="history-view-button" type="button" role="tab" data-history-view="receipts" aria-controls="receiptHistoryView" aria-selected="false">支出履歴</button>
           <button id="recentHistoryViewButton" class="history-view-button active" type="button" role="tab" data-history-view="recent" aria-controls="recentHistoryView" aria-selected="true">日付別</button>
           <button id="productHistoryViewButton" class="history-view-button" type="button" role="tab" data-history-view="products" aria-controls="productHistoryView" aria-selected="false">商品別</button>
         </div>
         <section id="receiptHistoryView" class="history-view" role="tabpanel" aria-labelledby="receiptHistoryViewButton" data-history-panel="receipts" hidden>
           <section class="monthly-spend-card history-monthly-spend" aria-label="選択月の支出"><p id="monthlySpendLabel">選択月の支出</p><strong id="monthlySpend">¥0</strong></section>
-          <div class="history-section-heading"><div><p class="eyebrow">レシート別</p><h2>レシート履歴</h2></div></div>
-          <div class="receipt-search-row"><label>レシート検索<input id="receiptSearch" type="search" placeholder="店舗名・商品名"></label><label>月<select id="receiptMonthFilter"><option value="all">すべて</option></select></label></div>
+          <div class="history-section-heading"><div><p class="eyebrow">日付・店舗・合計</p><h2>支出履歴</h2></div></div>
+          <div class="receipt-search-row"><label>支出を検索<input id="receiptSearch" type="search" placeholder="店舗名・商品名"></label><label>月<select id="receiptMonthFilter"><option value="all">すべて</option></select></label></div>
           <div id="receiptList" class="receipt-list" aria-live="polite"></div>
         </section>
         <section id="recentHistoryView" class="history-view active" role="tabpanel" aria-labelledby="recentHistoryViewButton" data-history-panel="recent">
@@ -80,10 +98,10 @@
       </section>
     </main>
   </div>
-  <nav class="tab-nav" aria-label="メインメニュー"><button id="shoppingTabButton" class="tab-button active" type="button" data-tab="shopping">📝<span>買い物</span></button><button id="receiptsTabButton" class="tab-button" type="button" data-tab="receipts">🧾<span>レシート</span></button><button id="purchasedTabButton" class="tab-button" type="button" data-tab="purchased">📜<span>履歴</span></button><button id="settingsTabButton" class="tab-button" type="button" data-tab="settings">⚙<span>設定</span></button></nav>
+  <nav class="tab-nav" aria-label="メインメニュー"><button id="shoppingTabButton" class="tab-button active" type="button" data-tab="shopping">📝<span>買い物</span></button><button id="receiptsTabButton" class="tab-button" type="button" data-tab="receipts">💴<span>支出</span></button><button id="purchasedTabButton" class="tab-button" type="button" data-tab="purchased">📜<span>履歴</span></button><button id="settingsTabButton" class="tab-button" type="button" data-tab="settings">⚙<span>設定</span></button></nav>
   <dialog id="editDialog" aria-labelledby="editDialogTitle"><form id="editForm" method="dialog" class="dialog-card"><h2 id="editDialogTitle">商品を編集</h2><input id="editItemId" type="hidden"><label>商品名<input id="editName" type="text" required></label><label>個数<input id="editCount" type="number" inputmode="numeric" min="1" value="1" required></label><label>カテゴリー<select id="editCategory"></select></label><div class="dialog-actions"><button class="secondary-button" type="button" id="cancelEditButton">キャンセル</button><button class="primary-button" type="submit">保存</button></div></form></dialog>
   <dialog id="backupPreviewDialog" aria-labelledby="backupPreviewTitle"><div class="dialog-card"><h2 id="backupPreviewTitle">復元内容の確認</h2><div id="backupPreview"></div><p class="warning-message">復元すると同じ種類の現在データを置き換えます。復元前にJSON保存を推奨します。</p><div class="dialog-actions"><button id="cancelBackupImport" class="secondary-button" type="button">キャンセル</button><button id="confirmBackupImport" class="danger-button" type="button">復元する</button></div></div></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"><span id="toastMessage"></span><button id="toastUndoButton" class="toast-undo-button" type="button" hidden>元に戻す</button></div>
-  <script src="js/storage.js?v=4.9.0"></script><script src="js/category.js?v=4.9.0"></script><script src="js/shopping.js?v=4.9.0"></script><script src="js/history.js?v=4.9.0"></script><script src="js/receipt-db.js?v=4.9.0"></script><script src="js/receipt-manager.js?v=4.9.0"></script><script src="js/receipt-ui.js?v=4.9.0"></script><script src="js/ui.js?v=4.9.0"></script><script src="js/app.js?v=4.9.0"></script>
+  <script src="js/storage.js?v=4.10.1"></script><script src="js/category.js?v=4.10.1"></script><script src="js/shopping.js?v=4.10.1"></script><script src="js/history.js?v=4.10.1"></script><script src="js/receipt-db.js?v=4.10.1"></script><script src="js/receipt-manager.js?v=4.10.1"></script><script src="js/receipt-ui.js?v=4.10.1"></script><script src="js/ui.js?v=4.10.1"></script><script src="js/app.js?v=4.10.1"></script>
 </body>
 </html>

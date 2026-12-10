@@ -86,12 +86,18 @@ window.ShoppingApp.ReceiptDB = class ReceiptDB {
       const transaction = db.transaction(["receipts", "mappings"], "readwrite");
       const receiptStore = transaction.objectStore("receipts");
       const mappingStore = transaction.objectStore("mappings");
-      receiptStore.clear();
-      mappingStore.clear();
-      receipts.forEach((receipt) => receiptStore.put(this.sanitizeReceipt(receipt)));
-      mappings.forEach((mapping) => mappingStore.put(mapping));
+      let operationError;
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(operationError || transaction.error || new Error("Receipt replacement was aborted"));
+      try {
+        receiptStore.clear();
+        mappingStore.clear();
+        receipts.forEach((receipt) => receiptStore.put(this.sanitizeReceipt(receipt)));
+        mappings.forEach((mapping) => mappingStore.put(mapping));
+      } catch (error) {
+        operationError = error;
+        transaction.abort();
+      }
     });
   }
 

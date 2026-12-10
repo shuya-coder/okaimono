@@ -19,9 +19,11 @@ window.ShoppingApp.UI = class UI {
     this.pendingPurchaseUndo = null;
     this.toastTimer = null;
     this.keyboardTimer = null;
+    this.keyboardBlurSettleTimer = null;
     this.keyboardWatchTimer = null;
     this.keyboardWatchUntil = 0;
     this.keyboardBlurredAt = 0;
+    this.keyboardInputWasActive = false;
     this.isComposingItemName = false;
     this.pendingAddAfterComposition = false;
     this.viewportMaxHeight = window.visualViewport?.height || window.innerHeight;
@@ -150,7 +152,7 @@ window.ShoppingApp.UI = class UI {
     this.elements.resetStorageButton.addEventListener("click", () => this.resetStorage());
 
     document.addEventListener("focusin", (event) => this.handleKeyboardFocus(event));
-    document.addEventListener("focusout", () => this.handleKeyboardBlur());
+    document.addEventListener("focusout", (event) => this.handleKeyboardBlur(event));
     document.addEventListener("pointerup", () => this.scheduleKeyboardStateUpdate(900));
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) this.scheduleKeyboardStateUpdate(1600);
@@ -216,15 +218,21 @@ window.ShoppingApp.UI = class UI {
   handleKeyboardFocus(event) {
     if (!this.isKeyboardInput(event.target) || window.innerWidth > 760) return;
     this.keyboardBlurredAt = 0;
+    window.clearTimeout(this.keyboardBlurSettleTimer);
     if (!this.keyboardOpen) {
       this.viewportMaxHeight = Math.max(this.viewportMaxHeight, window.visualViewport?.height || window.innerHeight);
     }
     this.scheduleKeyboardStateUpdate(1800);
   }
 
-  handleKeyboardBlur() {
+  handleKeyboardBlur(event) {
+    if (!this.isKeyboardInput(event.target)) return;
     this.keyboardBlurredAt = Date.now();
     this.scheduleKeyboardStateUpdate(1800);
+    // Safari may never deliver the viewport resize when a keyboard closes.
+    // Check just after the grace interval rather than depending on polling phase.
+    window.clearTimeout(this.keyboardBlurSettleTimer);
+    this.keyboardBlurSettleTimer = window.setTimeout(() => this.updateKeyboardState(), 470);
   }
 
   scheduleKeyboardStateUpdate(watchDuration = 1400) {
@@ -268,6 +276,12 @@ window.ShoppingApp.UI = class UI {
     const layoutOverlap = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
     const heightExpansion = viewport.height - this.viewportLastHeight;
     const activeInput = this.isKeyboardInput(document.activeElement);
+    // A browser can clear activeElement without delivering a matching focusout
+    // (e.g. when the native keyboard or document loses focus). Polling must
+    // recognize the same transition to avoid stranding the bottom navigation.
+    if (activeInput) this.keyboardBlurredAt = 0;
+    else if (this.keyboardInputWasActive && !this.keyboardBlurredAt) this.keyboardBlurredAt = Date.now();
+    this.keyboardInputWasActive = activeInput;
     const likelyOpen = heightLoss > 160 || layoutOverlap > 160;
     const likelyClosed = heightLoss < 125 && layoutOverlap < 125;
     const blurSettled = !activeInput && this.keyboardBlurredAt > 0 && Date.now() - this.keyboardBlurredAt > 450;
@@ -816,7 +830,7 @@ window.ShoppingApp.UI = class UI {
     if (!file) return;
     try {
       const backup = JSON.parse(await file.text());
-      if (backup?.format !== "okaimono-backup" || !backup.localStorage || !backup.receiptData) throw new Error("形式が違います");
+      this.validateJsonBackup(backup);
       const local = backup.localStorage;
       const shopping = local[`${this.storage.namespace}:shoppingItems`] || [];
       const purchased = local[`${this.storage.namespace}:purchasedItems`] || [];
@@ -838,18 +852,75 @@ window.ShoppingApp.UI = class UI {
     this.elements.backupPreviewDialog.close();
   }
 
+  validateJsonBackup(backup) {
+    const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+    const recordArray = (value) => Array.isArray(value) && value.every(isRecord);
+    const validDate = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+    if (backup?.format !== "okaimono-backup" || !validDate(backup.exportedAt) || !isRecord(backup.localStorage)
+      || !isRecord(backup.receiptData) || !recordArray(backup.receiptData.receipts) || !recordArray(backup.receiptData.mappings)) {
+      throw new Error("買い物アプリの完全なバックアップではありません。");
+    }
+    for (const name of ["shoppingItems", "purchasedItems", "purchaseRecords", "categories"]) {
+      const key = this.storage.key(name);
+      if (Object.hasOwn(backup.localStorage, key) && !recordArray(backup.localStorage[key])) {
+        throw new Error("買い物データの形式が正しくありません。");
+      }
+    }
+    const { receipts, mappings } = backup.receiptData;
+    const hasId = (value) => (typeof value === "string" && value.trim()) || Number.isFinite(value);
+    if (!receipts.every((receipt) => hasId(receipt.id) && validDate(receipt.purchasedAt)
+      && typeof receipt.storeName === "string" && Number.isFinite(receipt.total) && recordArray(receipt.items))
+      || !mappings.every((mapping) => typeof mapping.alias === "string" && mapping.alias.trim())
+      || new Set(receipts.map((receipt) => receipt.id)).size !== receipts.length
+      || new Set(mappings.map((mapping) => mapping.alias)).size !== mappings.length) {
+      throw new Error("支出履歴や商品分類のデータに不備があります。");
+    }
+  }
+
   async confirmJsonImport() {
-    if (!this.pendingBackup) return;
+    if (!this.pendingBackup || this.backupRestoring) return;
     const backup = this.pendingBackup;
-    this.storage.clearAppData();
-    Object.entries(backup.localStorage).forEach(([key, value]) => {
-      if (key.startsWith(`${this.storage.namespace}:`)) localStorage.setItem(key, JSON.stringify(value));
-    });
-    if (this.receiptUI) await this.receiptUI.importData(backup.receiptData);
+    this.backupRestoring = true;
+    this.elements.confirmBackupImport.disabled = true;
+    const prefix = this.storage.namespace + ":";
+    const snapshot = new Map();
+    let localWriteStarted = false;
+    try {
+      this.validateJsonBackup(backup);
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key?.startsWith(prefix)) snapshot.set(key, localStorage.getItem(key));
+      }
+      const incoming = Object.entries(backup.localStorage).filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => [key, JSON.stringify(value)]);
+      localWriteStarted = true;
+      this.storage.clearAppData();
+      incoming.forEach(([key, value]) => localStorage.setItem(key, value));
+      if (this.receiptUI) await this.receiptUI.manager.db.replaceAll(backup.receiptData);
+    } catch (error) {
+      let rollbackFailed = false;
+      if (localWriteStarted) {
+        try {
+          this.storage.clearAppData();
+          snapshot.forEach((value, key) => localStorage.setItem(key, value));
+        } catch (rollbackError) {
+          console.error("Could not roll back backup restore", rollbackError);
+          rollbackFailed = true;
+        }
+      }
+      console.error("Backup restore failed", error);
+      alert(rollbackFailed ? "復元に失敗しました。一部のデータが変わった可能性があります。元のバックアップを確認してください。"
+        : "復元できませんでした。現在のデータはそのままです。バックアップを確認してください。");
+      return;
+    } finally {
+      this.backupRestoring = false;
+      this.elements.confirmBackupImport.disabled = false;
+    }
     this.pendingBackup = null;
     this.elements.backupPreviewDialog.close();
     this.applyTheme(this.storage.get("darkMode", false));
     this.renderAll();
+    if (this.receiptUI) await this.receiptUI.renderAll().catch((error) => console.error("Restored data display refresh failed", error));
     this.showToast("JSONバックアップを復元しました");
   }
 
